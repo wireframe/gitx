@@ -1,12 +1,15 @@
 require 'octokit'
 require 'fileutils'
 require 'yaml'
+require 'open3'
+require 'gitx/github/unauthorized_handler'
 
 module Gitx
   module Github
     GLOBAL_CONFIG_FILE = '~/.config/gitx/github.yml'.freeze
     REVIEW_CONTEXT = 'peer_review'.freeze
     CLIENT_URL = 'https://github.com/wireframe/gitx'.freeze
+    AUTHENTICATION_DOCS_URL = "#{CLIENT_URL}#authentication".freeze
     PULL_REQUEST_FOOTER = <<-MESSAGE.dedent
       # Pull Request Protips(tm):
       # * Describe how this change accomplishes the task at hand
@@ -101,22 +104,30 @@ module Gitx
     end
 
     # authorization token used for github API calls
-    # the token is cached on the filesystem for future use
-    # @return [String] auth token stored in git (current repo, user config or installed global settings)
-    # @see http://developer.github.com/v3/oauth/#scopes
-    # @see http://developer.github.com/v3/#user-agent-required
+    # resolved from GITX_GITHUB_TOKEN, the gh CLI, or a token cached in the global config
+    # (prompting for and caching a new token when none is found)
+    # @see #{AUTHENTICATION_DOCS_URL}
     def authorization_token
-      auth_token = ENV['GITX_GITHUB_TOKEN'] || global_config['token']
-      auth_token ||= begin
-        new_token = fetch_token
-        save_global_config('token' => new_token)
-        new_token
-      end
-      auth_token
+      ENV['GITX_GITHUB_TOKEN'] || gh_cli_token || global_config['token'] || prompt_for_token
+    end
+
+    # @return [String] token from an authenticated gh CLI session
+    # @return nil if gh is not installed or not logged in
+    def gh_cli_token
+      token, status = Open3.capture2('gh', 'auth', 'token', err: File::NULL)
+      status.success? ? token.strip : nil
+    rescue Errno::ENOENT
+      nil
+    end
+
+    def prompt_for_token
+      new_token = fetch_token
+      save_global_config('token' => new_token)
+      new_token
     end
 
     def fetch_token
-      ask_without_echo("Github personal access token with repo scopes for #{username}: ")
+      ask_without_echo("Github personal access token for #{username} (see #{AUTHENTICATION_DOCS_URL}): ")
     end
 
     def github_client_name
@@ -125,7 +136,14 @@ module Gitx
     end
 
     def github_client
-      @github_client ||= Octokit::Client.new(access_token: authorization_token)
+      @github_client ||= UnauthorizedHandler.new(Octokit::Client.new(access_token: authorization_token)) do
+        forget_cached_token
+      end
+    end
+
+    def forget_cached_token
+      @global_config = global_config.except('token')
+      write_global_config
     end
 
     # @return [String] github username (ex: 'wireframe') of the current github.user
@@ -160,13 +178,17 @@ module Gitx
     end
 
     def save_global_config(options)
+      @global_config = global_config.merge(options)
+      write_global_config
+    end
+
+    def write_global_config
       config_dir = File.dirname(global_config_file)
       ::FileUtils.mkdir_p(config_dir, mode: 0o700) unless File.exist?(config_dir)
 
-      @config = global_config.merge(options)
       File.open(global_config_file, 'a+') do |file|
         file.truncate(0)
-        file.write(@config.to_yaml)
+        file.write(@global_config.to_yaml)
       end
       File.chmod(0o600, global_config_file)
     end
