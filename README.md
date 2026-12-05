@@ -79,7 +79,21 @@ options:
 
 ## Authentication
 
-In order to access any of the Github APIs you will need to generate [a Personal Access Token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) with `repo` scopes. You will be prompted for this token before gitx accesses the Github API. After you provide the token it will be saved in `~/.config/gitx.yml` so you don't need to provide it again.
+gitx looks for a GitHub token in this order and uses the first one it finds:
+
+1. The `GITX_GITHUB_TOKEN` environment variable (handy for CI).
+2. The [GitHub CLI](https://cli.github.com/): if you've run `gh auth login`, gitx reuses that session through `gh auth token`, so the token stays in your OS keychain.
+3. A token cached in `~/.config/gitx/github.yml`.
+4. A prompt. gitx asks for a [Personal Access Token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) and caches it in `~/.config/gitx/github.yml` (mode `0600`).
+
+If you create a token by hand, prefer a fine-grained token limited to the repositories you work on, with these repository permissions:
+
+* **Pull requests**: read and write (open and update pull requests)
+* **Issues**: read and write (add labels)
+* **Commit statuses**: read and write (peer review status)
+* **Contents**: read
+
+If GitHub rejects the token because it expired or was revoked, gitx removes the cached token and tells you to rerun the command so you can enter a new one.
 
 ## Configuration
 Any of the [default settings defined in the gem](lib/gitx/defaults.yml) can be overridden

@@ -266,6 +266,9 @@ describe Gitx::Cli::ReviewCommand do
   end
 
   describe '#authorization_token' do
+    before do
+      allow(cli).to receive(:gh_cli_token).and_return(nil)
+    end
     context 'when github.user is not configured' do
       it 'raises error' do
         expect do
@@ -295,7 +298,8 @@ describe Gitx::Cli::ReviewCommand do
       end
       let(:github_personal_access_token) { 'secretz' }
       before do
-        expect(cli).to receive(:ask).with('Github personal access token for ryan@codecrate.com: ', echo: false).and_return(github_personal_access_token)
+        expect(cli).to receive(:ask).with('Github personal access token for ryan@codecrate.com (see https://github.com/wireframe/gitx#authentication): ',
+                                          echo: false).and_return(github_personal_access_token)
 
         @auth_token = cli.send(:authorization_token)
       end
@@ -324,6 +328,50 @@ describe Gitx::Cli::ReviewCommand do
         @auth_token = cli.send(:authorization_token)
       end
       it { expect(@auth_token).to eq authorization_token }
+    end
+    context 'when the gh CLI is authenticated' do
+      let(:gh_token) { 'gh-token' }
+      before do
+        allow(cli).to receive(:gh_cli_token).and_return(gh_token)
+        expect(cli).to_not receive(:ask)
+        @auth_token = cli.send(:authorization_token)
+      end
+      it { expect(@auth_token).to eq gh_token }
+      it 'does not cache the token on disk' do
+        expect(File.exist?(global_config_file)).to be false
+      end
+    end
+  end
+
+  describe '#gh_cli_token' do
+    let(:success) { double('status', success?: true) }
+    let(:failure) { double('status', success?: false) }
+    it 'returns the token from `gh auth token`' do
+      allow(Open3).to receive(:capture2).with('gh', 'auth', 'token', err: File::NULL).and_return(["gh-token\n", success])
+      expect(cli.send(:gh_cli_token)).to eq 'gh-token'
+    end
+    it 'returns nil when gh is not logged in' do
+      allow(Open3).to receive(:capture2).and_return(['', failure])
+      expect(cli.send(:gh_cli_token)).to be_nil
+    end
+    it 'returns nil when gh is not installed' do
+      allow(Open3).to receive(:capture2).and_raise(Errno::ENOENT)
+      expect(cli.send(:gh_cli_token)).to be_nil
+    end
+  end
+
+  describe '#github_client' do
+    let(:cached_token) { 'revoked-token' }
+    before do
+      allow(cli).to receive(:gh_cli_token).and_return(nil)
+      File.write(global_config_file, { 'token' => cached_token }.to_yaml)
+      stub_request(:get, %r{api.github.com/repos/wireframe/gitx/pulls}).to_return(status: 401)
+    end
+    it 'removes the cached token and explains how to recover when GitHub rejects it' do
+      expect do
+        cli.send(:find_pull_request, 'feature-branch')
+      end.to raise_error(Thor::Error, /rejected/)
+      expect(global_config).to_not include('token')
     end
   end
 end
